@@ -34,7 +34,7 @@ jobs:
           import os, re, sys
           version = os.environ["VERSION"].strip()
           url = os.environ["APK_URL"].strip()
-          if not re.fullmatch(r"\d+(\.\d+){0,3}", version):
+          if not re.fullmatch(r"\\d+(\\.\\d+){0,3}", version):
               sys.exit("Version must contain 1 to 4 numeric parts, e.g. 1.0.1")
           if not url.startswith("https://") or "github.com/" not in url or "/releases/download/" not in url:
               sys.exit("APK URL must be a public GitHub Release asset URL.")
@@ -43,7 +43,7 @@ jobs:
           test -s SynapseMax.apk
           file SynapseMax.apk
 
-      - name: Create and sign update manifest
+      - name: Validate signing key, create and sign manifest
         env:
           VERSION: ${{ inputs.version }}
           NOTES: ${{ inputs.notes }}
@@ -52,8 +52,33 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$UPDATE_SIGNING_KEY_PEM" || { echo "Missing UPDATE_SIGNING_KEY_PEM repository secret."; exit 1; }
-          printf '%s\n' "$UPDATE_SIGNING_KEY_PEM" > update-signing-key.pem
+
+          # Normalize line endings/BOM without printing or exposing key material.
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+          value = os.environ["UPDATE_SIGNING_KEY_PEM"]
+          value = value.lstrip("\\ufeff").replace("\\r\\n", "\\n").replace("\\r", "\\n").strip() + "\\n"
+          match = re.match(r"-----BEGIN ([A-Z0-9 ]+?)-----", value)
+          if not match:
+              sys.exit("Signing key format check failed: no PEM BEGIN marker was received.")
+          label = match.group(1)
+          print("Signing key PEM label received: " + label)
+          if label != "PRIVATE KEY":
+              sys.exit("Signing key must be an unencrypted PKCS#8 PEM labelled PRIVATE KEY.")
+          if "-----END PRIVATE KEY-----" not in value:
+              sys.exit("Signing key format check failed: matching PEM END marker is missing.")
+          pathlib.Path("update-signing-key.pem").write_text(value, encoding="ascii")
+          PY
           chmod 600 update-signing-key.pem
+
+          # Validate that OpenSSL can parse this key before attempting publication.
+          if ! openssl pkey -in update-signing-key.pem -noout -check -passin pass: >/dev/null 2>key-check-error.txt; then
+            echo "OpenSSL could not parse the received unencrypted PRIVATE KEY. The secret value reaching this job is not a valid unencrypted PKCS#8 key."
+            rm -f update-signing-key.pem key-check-error.txt SynapseMax.apk
+            exit 1
+          fi
+          rm -f key-check-error.txt
+
           SHA256="$(sha256sum SynapseMax.apk | cut -d ' ' -f 1)"
           SIZE="$(stat -c '%s' SynapseMax.apk)"
           DATE="$(date -u +%F)"
@@ -72,13 +97,13 @@ jobs:
                   }
               }
           }
-          with open("latest.json", "w", encoding="utf-8", newline="\n") as f:
+          with open("latest.json", "w", encoding="utf-8", newline="\\n") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
-              f.write("\n")
+              f.write("\\n")
           PY
           openssl dgst -sha256 -sign update-signing-key.pem -out latest.json.sig.bin latest.json
           base64 -w 0 latest.json.sig.bin > latest.json.sig
-          printf '\n' >> latest.json.sig
+          printf '\\n' >> latest.json.sig
           rm -f update-signing-key.pem latest.json.sig.bin SynapseMax.apk
 
       - name: Publish signed feed
