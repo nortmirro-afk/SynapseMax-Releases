@@ -57,20 +57,20 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, re, sys
           value = os.environ["UPDATE_SIGNING_KEY_PEM"]
-          value = value.lstrip("\\ufeff").replace("\\r\\n", "\\n").replace("\\r", "\\n")
+          value = value.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
           # Some mobile editors paste visible backslash-n sequences instead of real line breaks.
-          value = value.replace("\\\\r\\\\n", "\\n").replace("\\\\n", "\\n").replace("\\\\r", "\\n")
+          value = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
           value = value.strip()
           if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
               value = value[1:-1].strip()
           # Extract only a complete PKCS#8 PEM block; ignore harmless surrounding whitespace/wrappers.
-          match = re.search(r"-----BEGIN (PRIVATE KEY|ENCRYPTED PRIVATE KEY)-----.*?-----END \\1-----", value, re.S)
+          match = re.search(r"-----BEGIN (PRIVATE KEY|ENCRYPTED PRIVATE KEY)-----.*?-----END \1-----", value, re.S)
           if not match:
               print("Safe key diagnostic: characters=" + str(len(value)) +
                     ", contains_BEGIN=" + str("-----BEGIN" in value) +
                     ", contains_END=" + str("-----END" in value))
               sys.exit("Signing key format check failed: no complete supported PEM block was received.")
-          pem = match.group(0).strip() + "\\n"
+          pem = match.group(0).strip() + "\n"
           label = match.group(1)
           print("Signing key PEM label received: " + label)
           if label != "PRIVATE KEY":
