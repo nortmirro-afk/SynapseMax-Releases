@@ -1,0 +1,90 @@
+name: Publish SynapseMax update
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact app version, for example 1.0.1"
+        required: true
+        type: string
+      notes:
+        description: "Release notes shown inside the app"
+        required: true
+        type: string
+      apk_url:
+        description: "Public HTTPS URL of the tested APK (GitHub Release asset)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release repository
+        uses: actions/checkout@v4
+
+      - name: Validate inputs and download APK
+        env:
+          VERSION: ${{ inputs.version }}
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          version = os.environ["VERSION"].strip()
+          url = os.environ["APK_URL"].strip()
+          if not re.fullmatch(r"\d+(\.\d+){0,3}", version):
+              sys.exit("Version must contain 1 to 4 numeric parts, e.g. 1.0.1")
+          if not url.startswith("https://") or "github.com/" not in url or "/releases/download/" not in url:
+              sys.exit("APK URL must be a public GitHub Release asset URL.")
+          PY
+          curl --fail --location --retry 3 "$APK_URL" --output SynapseMax.apk
+          test -s SynapseMax.apk
+          file SynapseMax.apk
+
+      - name: Create and sign update manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          APK_URL: ${{ inputs.apk_url }}
+          UPDATE_SIGNING_KEY_PEM: ${{ secrets.UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          test -n "$UPDATE_SIGNING_KEY_PEM" || { echo "Missing UPDATE_SIGNING_KEY_PEM repository secret."; exit 1; }
+          printf '%s\n' "$UPDATE_SIGNING_KEY_PEM" > update-signing-key.pem
+          chmod 600 update-signing-key.pem
+          SHA256="$(sha256sum SynapseMax.apk | cut -d ' ' -f 1)"
+          SIZE="$(stat -c '%s' SynapseMax.apk)"
+          DATE="$(date -u +%F)"
+          export SHA256 SIZE DATE
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "version": os.environ["VERSION"].strip(),
+              "date": os.environ["DATE"],
+              "notes": os.environ["NOTES"].strip(),
+              "files": {
+                  "android-arm64-v8a": {
+                      "url": os.environ["APK_URL"].strip(),
+                      "sha256": os.environ["SHA256"],
+                      "size": int(os.environ["SIZE"])
+                  }
+              }
+          }
+          with open("latest.json", "w", encoding="utf-8", newline="\n") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          openssl dgst -sha256 -sign update-signing-key.pem -out latest.json.sig.bin latest.json
+          base64 -w 0 latest.json.sig.bin > latest.json.sig
+          printf '\n' >> latest.json.sig
+          rm -f update-signing-key.pem latest.json.sig.bin SynapseMax.apk
+
+      - name: Publish signed feed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json latest.json.sig
+          git commit -m "Publish SynapseMax ${{ inputs.version }} update"
+          git push
